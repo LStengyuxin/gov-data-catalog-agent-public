@@ -1,0 +1,16 @@
+fastapi
+uvicorn
+pydantic
+openai
+PyJWT
+python-jose
+bcrypt
+python-docx
+pypdf
+python-multipart
+pytest
+httpx
+langgraph
+langchain-openai
+langchain-core
+chromadb

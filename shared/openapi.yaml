@@ -1,0 +1,595 @@
+openapi: "3.0.3"
+info:
+  title: 政务数据资源目录智能问答助手 API
+  description: |
+    面向政务数据资源目录咨询场景的智能问答系统 —— 契约驱动开发。
+
+    ## 多租户模型
+    租户身份编码在 JWT Token 的 `tid` claim 中，由网关/中间件统一解析，
+    客户端无需在 Header 或 URL 中显式传递租户 ID。
+    后端通过 `Depends(get_current_tenant)` 注入租户上下文。
+
+    ## 认证
+    除 `/api/v1/auth/login` 外，所有接口必须在 Header 中携带：
+    ```
+    Authorization: Bearer <jwt_token>
+    ```
+  version: "0.1.0"
+  contact:
+    name: 开发团队
+
+servers:
+  - url: http://localhost:8000
+    description: 本地开发环境
+
+tags:
+  - name: auth
+    description: 用户认证
+  - name: chat
+    description: 聊天记录与流式对话
+  - name: knowledge
+    description: RAG 知识库管理（支持多租户隔离）
+  - name: report
+    description: 会议纪要分析与 Docx 报告生成
+
+security:
+  - BearerAuth: []
+
+paths:
+  /api/v1/auth/login:
+    post:
+      tags: [auth]
+      summary: 用户登录
+      description: 使用用户名/密码换取 JWT Token。Token 中内嵌租户 ID (`tid`)。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: 登录成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "401":
+          description: 凭据无效
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  code: "INVALID_CREDENTIALS"
+                  message: "用户名或密码错误"
+        "403":
+          $ref: "#/components/responses/403_TenantDisabled"
+
+  /api/v1/chat/history:
+    get:
+      tags: [chat]
+      summary: 获取聊天历史
+      description: |
+        分页拉取当前租户下指定客户的聊天记录。
+        租户身份从 JWT 的 `tid` claim 中提取，无需手动传入。
+      parameters:
+        - name: customer_id
+          in: query
+          required: true
+          schema:
+            type: string
+          description: 客户唯一标识
+          example: "cust_x9b3f7a1"
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+          description: 页码，从 1 开始
+        - name: page_size
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+          description: 每页条数（上限 100）
+      responses:
+        "200":
+          description: 聊天历史
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatHistoryResponse"
+        "401":
+          $ref: "#/components/responses/401_Unauthorized"
+        "403":
+          $ref: "#/components/responses/403_TenantDisabled"
+
+  /api/v1/chat/sessions:
+    post:
+      tags: [chat]
+      summary: 创建聊天会话
+      description: 为指定用户创建一个新的问答会话，返回会话 ID。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSessionRequest"
+      responses:
+        "201":
+          description: 会话创建成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionResponse"
+        "401":
+          $ref: "#/components/responses/401_Unauthorized"
+        "403":
+          $ref: "#/components/responses/403_TenantDisabled"
+
+  /api/v1/chat/sessions/{session_id}/stream:
+    post:
+      tags: [chat]
+      summary: 流式 AI 对话
+      description: |
+        向 DeepSeek 发送消息并以 Server-Sent Events (SSE) 流式返回 AI 回复。
+
+        **Request Body (JSON):**
+        ```json
+        { "content": "你好，我想咨询退换货政策" }
+        ```
+
+        **Response:** `Content-Type: text/event-stream`
+
+        每个 SSE 事件的 `data` 字段为 JSON，分为三种类型：
+
+        | type | 含义 | 额外字段 |
+        |------|------|----------|
+        | `chunk` | AI 回复的文本片段 | `content`, `message_id` |
+        | `done` | 回复结束 | `message_id`, `usage` (token 用量) |
+        | `error` | 发生错误 | `message` |
+
+        **示例流：**
+        ```
+        data: {"type":"chunk","content":"您","message_id":"msg_ai_01"}
+        data: {"type":"chunk","content":"好！","message_id":"msg_ai_01"}
+        data: {"type":"done","message_id":"msg_ai_01","usage":{"prompt_tokens":28,"completion_tokens":15,"total_tokens":43}}
+        ```
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: 会话 ID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StreamRequest"
+      responses:
+        "200":
+          description: SSE 流式响应
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/401_Unauthorized"
+        "403":
+          $ref: "#/components/responses/403_TenantDisabled"
+        "404":
+          description: 会话不存在
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  code: "SESSION_NOT_FOUND"
+                  message: "会话不存在"
+
+  /api/v1/knowledge/upload:
+    post:
+      tags: [knowledge]
+      summary: 上传知识库文档
+      description: |
+        支持 PDF/Markdown/Docx 上传。
+        后端接收后触发异步任务：文档切片 (Chunking) -> 向量化 (Embedding) -> 写入多租户隔离的向量数据库。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: 待向量化的本地文件
+      responses:
+        "202":
+          description: 文件上传成功，已进入异步向量化队列
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeUploadResponse"
+        "401":
+          $ref: "#/components/responses/401_Unauthorized"
+        "403":
+          $ref: "#/components/responses/403_TenantDisabled"
+
+  /api/v1/knowledge/tasks/{task_id}:
+    get:
+      tags: [knowledge]
+      summary: 查询知识库处理任务状态
+      description: 查询当前租户下知识库上传任务的后台处理状态。
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 任务状态
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeTaskStatusResponse"
+        "401":
+          $ref: "#/components/responses/401_Unauthorized"
+        "403":
+          $ref: "#/components/responses/403_TenantDisabled"
+        "404":
+          description: 任务不存在
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  code: "KNOWLEDGE_TASK_NOT_FOUND"
+                  message: "知识库任务不存在"
+
+  /api/v1/reports/summarize:
+    post:
+      tags: [report]
+      summary: 触发会议纪要/长对话智能总结
+      description: 传入问答会话 ID 或会议文本，由 DeepSeek 进行结构化提取并生成报告草稿。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReportSummaryRequest"
+      responses:
+        "200":
+          description: 总结生成成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReportSummaryResponse"
+        "401":
+          $ref: "#/components/responses/401_Unauthorized"
+        "403":
+          $ref: "#/components/responses/403_TenantDisabled"
+
+  /api/v1/reports/{report_id}/export:
+    get:
+      tags: [report]
+      summary: 导出并下载 Docx 格式报告
+      description: 将生成的结构化总结渲染到 Word 模板中，并以二进制流方式提供下载。
+      parameters:
+        - name: report_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Word 文档二进制流
+          content:
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/401_Unauthorized"
+        "403":
+          $ref: "#/components/responses/403_TenantDisabled"
+        "404":
+          description: 报告尚未生成或不存在
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  code: "REPORT_NOT_FOUND"
+                  message: "报告尚未生成或不存在"
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        JWT 中携带租户信息。Payload 示例：
+        ```json
+        { "sub": "user_01", "tid": "tenant_01", "iat": 1716880000, "exp": 1716966400 }
+        ```
+
+  responses:
+    "401_Unauthorized":
+      description: Token 缺失、过期或无效
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: "UNAUTHORIZED"
+              message: "认证失败，请重新登录"
+    "403_TenantDisabled":
+      description: 租户已被禁用
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: "TENANT_DISABLED"
+              message: "租户已被禁用，请联系管理员"
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: 机器可读错误码
+              example: "TENANT_DISABLED"
+            message:
+              type: string
+              description: 人类可读错误描述
+              example: "租户已被禁用，请联系管理员"
+            details:
+              description: 可选附加信息
+              oneOf:
+                - type: array
+                  items: { type: object }
+                - type: object
+
+    PaginationMeta:
+      type: object
+      required: [page, page_size, total]
+      properties:
+        page:
+          type: integer
+          minimum: 1
+          description: 当前页码 (从 1 开始)
+          example: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: 每页条数
+          example: 20
+        total:
+          type: integer
+          minimum: 0
+          description: 符合条件的总记录数
+          example: 143
+
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          minLength: 1
+          example: "admin@example.com"
+        password:
+          type: string
+          minLength: 1
+          format: password
+          example: "********"
+
+    LoginResponse:
+      type: object
+      required: [access_token, token_type, expires_in]
+      properties:
+        access_token:
+          type: string
+          description: JWT Token，内含 `tid` (tenant id) claim
+          example: "eyJhbGciOiJIUzI1NiIs..."
+        token_type:
+          type: string
+          enum: [bearer]
+          example: "bearer"
+        expires_in:
+          type: integer
+          description: Token 有效秒数
+          example: 86400
+
+    CreateSessionRequest:
+      type: object
+      required: [customer_id]
+      properties:
+        customer_id:
+          type: string
+          description: 客户唯一标识
+          example: "cust_001"
+
+    SessionResponse:
+      type: object
+      required: [session_id, customer_id, created_at]
+      properties:
+        session_id:
+          type: string
+          example: "sess_a1b2c3d4"
+        customer_id:
+          type: string
+          example: "cust_001"
+        created_at:
+          type: string
+          format: date-time
+          example: "2026-05-27T10:30:00Z"
+
+    StreamRequest:
+      type: object
+      required: [content]
+      properties:
+        content:
+          type: string
+          minLength: 1
+          description: 用户发送的消息内容
+          example: "你好，我想咨询退换货政策"
+
+    SSEChunkEvent:
+      type: object
+      description: SSE 流式输出的文本块
+      required: [type, content, message_id]
+      properties:
+        type:
+          type: string
+          enum: [chunk]
+        content:
+          type: string
+          description: Delta 文本片段
+        message_id:
+          type: string
+          description: 本条 AI 消息的唯一 ID
+
+    SSEDoneEvent:
+      type: object
+      description: SSE 流式输出结束信号
+      required: [type, message_id]
+      properties:
+        type:
+          type: string
+          enum: [done]
+        message_id:
+          type: string
+        usage:
+          type: object
+          properties:
+            prompt_tokens: { type: integer }
+            completion_tokens: { type: integer }
+            total_tokens: { type: integer }
+
+    ChatMessage:
+      type: object
+      required: [id, conversation_id, role, content, created_at]
+      properties:
+        id:
+          type: string
+          example: "msg_7a3f2b01"
+        conversation_id:
+          type: string
+          example: "conv_d8e91c42"
+        role:
+          type: string
+          enum: [user, assistant, system]
+          description: 消息角色
+        content:
+          type: string
+          example: "你好，我想咨询退换货政策。"
+        created_at:
+          type: string
+          format: date-time
+          example: "2026-05-27T10:30:00Z"
+
+    ChatHistoryResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChatMessage"
+        meta:
+          $ref: "#/components/schemas/PaginationMeta"
+
+    KnowledgeUploadResponse:
+      type: object
+      required: [task_id, status]
+      properties:
+        task_id:
+          type: string
+          example: "task_embed_99c27"
+        status:
+          type: string
+          example: "processing"
+
+    KnowledgeTaskStatusResponse:
+      type: object
+      required: [task_id, status, chunk_count, error]
+      properties:
+        task_id:
+          type: string
+          example: "task_embed_99c27"
+        status:
+          type: string
+          enum: [processing, completed, failed]
+          example: "completed"
+        chunk_count:
+          type: integer
+          minimum: 0
+          example: 3
+        error:
+          type: string
+          description: 失败原因，成功或处理中时为空字符串
+          example: ""
+
+    ReportSummaryRequest:
+      type: object
+      required: [session_id, template_type]
+      properties:
+        session_id:
+          type: string
+          description: 关联的问答会话或会议记录 ID
+        template_type:
+          type: string
+          enum: [customer_service_summary, meeting_minutes]
+          description: 导出模板类型
+
+    ReportSummaryResponse:
+      type: object
+      required: [report_id, title, summary, key_actions, created_at]
+      properties:
+        report_id:
+          type: string
+          example: "rep_20260528_001"
+        title:
+          type: string
+          example: "关于客户退换货纠纷的会议纪要与改善报告"
+        summary:
+          type: string
+          description: DeepSeek 生成的核心摘要
+          example: "针对客户 cust_001 反映的跨境物流延迟问题进行了复盘..."
+        key_actions:
+          type: array
+          items: { type: string }
+          description: 待办跟进事项
+          example: ["数据管理部门 3 个工作日内确认数据归属", "技术部门补充 API 接口文档"]
+        created_at:
+          type: string
+          format: date-time

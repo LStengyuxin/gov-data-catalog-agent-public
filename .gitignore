@@ -1,0 +1,35 @@
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# Claude Code
+.claude/
+
+# 环境变量与密钥（绝不提交）
+.env
+backend/.env
+*.env
+!*.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# 向量库数据（运行时生成，不提交）
+backend/chroma_data/
+
+# 前端
+node_modules/
+frontend/dist/
+frontend/node_modules/
+frontend/test-results/
+
+# 个人笔记（不公开）
+docs/面试问答.md
+
+# 日志
+*.log
