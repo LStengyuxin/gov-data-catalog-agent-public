@@ -7,7 +7,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/api": {
-        target: "http://localhost:8000",
+        target: "http://127.0.0.1:8000",
         changeOrigin: true,
         // SSE 流式：关闭代理缓冲，让 chunk 逐个透传到前端，
         // 否则 dev 代理会把整条响应攒完再一次性发，导致前端"不流式"

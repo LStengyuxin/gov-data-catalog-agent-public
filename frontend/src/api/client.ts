@@ -135,7 +135,7 @@ export async function* streamChat(
   // - 本地开发：直连后端 8000，绕过 Vite dev 代理对 SSE 的缓冲。
   const backendBase = import.meta.env.PROD
     ? ""
-    : (import.meta.env.VITE_BACKEND_URL ?? "http://localhost:8000");
+    : (import.meta.env.VITE_BACKEND_URL ?? "http://127.0.0.1:8000");
   const response = await fetch(
     `${backendBase}/api/v1/chat/sessions/${sessionId}/stream`,
     {
